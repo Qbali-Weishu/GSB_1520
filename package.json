@@ -1,0 +1,20 @@
+{
+  "name": "text-diff-api",
+  "version": "1.0.0",
+  "description": "文本差异对比API - 支持行级、词级差异对比及相似度评分",
+  "main": "src/server.js",
+  "type": "module",
+  "scripts": {
+    "start": "node src/server.js",
+    "dev": "node --watch src/server.js",
+    "test": "node test/test.js"
+  },
+  "keywords": ["diff", "text-comparison", "similarity", "markdown"],
+  "author": "",
+  "license": "MIT",
+  "dependencies": {
+    "express": "^4.18.2",
+    "diff": "^5.1.0",
+    "fastest-levenshtein": "^1.0.16"
+  }
+}
