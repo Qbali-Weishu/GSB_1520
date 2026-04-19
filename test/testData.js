@@ -403,6 +403,99 @@ print("world")
     expected: {
       minSimilarity: 0.7
     }
+  },
+  
+  {
+    id: 'table_cell_change',
+    name: '表格单元格修改',
+    description: '表格中只有单个单元格被修改，其他不变',
+    oldText: `| Name | Age | City |
+|------|-----|------|
+| John | 30  | NYC  |
+| Jane | 25  | LA   |
+| Bob  | 35  | SF   |`,
+    newText: `| Name | Age | City |
+|------|-----|------|
+| John | 30  | NYC  |
+| Jane | 26  | LA   |
+| Bob  | 35  | SF   |`,
+    expected: {
+      minSimilarity: 0.7,
+      useMarkdownBlockMode: true
+    }
+  },
+  
+  {
+    id: 'table_row_add',
+    name: '表格新增行',
+    description: '表格中新增一行',
+    oldText: `| Name | Age |
+|------|-----|
+| John | 30  |
+| Jane | 25  |`,
+    newText: `| Name | Age |
+|------|-----|
+| John | 30  |
+| Jane | 25  |
+| Bob  | 35  |`,
+    expected: {
+      minSimilarity: 0.5,
+      useMarkdownBlockMode: true
+    }
+  },
+  
+  {
+    id: 'code_block_language_change_only',
+    name: '代码块仅语言变化',
+    description: '代码块内容完全相同，只是语言标记从 Python 改成 JavaScript',
+    oldText: `\`\`\`python
+def hello():
+    print("Hello, World!")
+    return True
+\`\`\``,
+    newText: `\`\`\`javascript
+def hello():
+    print("Hello, World!")
+    return True
+\`\`\``,
+    expected: {
+      minSimilarity: 0.75,
+      useMarkdownBlockMode: true
+    }
+  },
+  
+  {
+    id: 'code_block_content_change',
+    name: '代码块内容变化',
+    description: '代码块语言相同，内容有变化',
+    oldText: `\`\`\`javascript
+const greeting = "Hello";
+console.log(greeting);
+\`\`\``,
+    newText: `\`\`\`javascript
+const greeting = "World";
+console.log(greeting);
+\`\`\``,
+    expected: {
+      minSimilarity: 0.6,
+      useMarkdownBlockMode: true
+    }
+  },
+  
+  {
+    id: 'list_item_change',
+    name: '列表项修改',
+    description: '列表中只有一个项目被修改',
+    oldText: `- 第一项内容
+- 第二项内容
+- 第三项内容`,
+    newText: `- 第一项内容
+- 第二项已修改
+- 第三项内容`,
+    expected: {
+      minSimilarity: 0.5,
+      useMarkdownBlockMode: true
+    }
   }
 ];
 

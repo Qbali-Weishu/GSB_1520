@@ -60,14 +60,20 @@ async function healthCheck() {
 }
 
 async function callDiffApi(oldText, newText, options = {}) {
-  const { level = 'word', format = 'json', includeSimilarity = true } = options;
+  const { 
+    level = 'word', 
+    format = 'json', 
+    includeSimilarity = true,
+    similarityOptions = {}
+  } = options;
   
   const body = {
     oldText,
     newText,
     level,
     format,
-    includeSimilarity
+    includeSimilarity,
+    similarityOptions
   };
 
   const reqOptions = {
@@ -358,10 +364,20 @@ async function runAllTests() {
     const startTime = Date.now();
     
     try {
+      const similarityOptions = {};
+      if (testCase.expected.useMarkdownBlockMode) {
+        similarityOptions.markdownBlockMode = true;
+      }
+      
       const response = await callDiffApi(
         testCase.oldText, 
         testCase.newText,
-        { level: 'word', format: 'json', includeSimilarity: true }
+        { 
+          level: 'word', 
+          format: 'json', 
+          includeSimilarity: true,
+          similarityOptions
+        }
       );
 
       if (response.statusCode !== 200) {

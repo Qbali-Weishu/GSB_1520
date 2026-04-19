@@ -26,7 +26,8 @@ app.post('/api/diff', async (req, res) => {
       newText, 
       level = 'word',
       format = 'json',
-      includeSimilarity = true
+      includeSimilarity = true,
+      similarityOptions = {}
     } = req.body;
 
     if (oldText === undefined || oldText === null) {
@@ -89,7 +90,12 @@ app.post('/api/diff', async (req, res) => {
     }
 
     if (includeSimilarity) {
-      const similarityResult = similarityScorer.scoreWithMovement(oldText, newText);
+      let similarityResult;
+      if (similarityOptions.markdownBlockMode) {
+        similarityResult = similarityScorer.scoreWithMarkdownBlocks(oldText, newText, similarityOptions);
+      } else {
+        similarityResult = similarityScorer.scoreWithMovement(oldText, newText, similarityOptions);
+      }
       result.similarity = similarityResult;
     }
 
