@@ -223,6 +223,52 @@ function validateResult(testCase, result) {
     }
   }
 
+  if (expected.shouldNotHaveMovedParagraphs !== undefined && expected.shouldNotHaveMovedParagraphs && result.similarity) {
+    const hasMoved = result.similarity.paragraphAnalysis && 
+                     result.similarity.paragraphAnalysis.movedParagraphs && 
+                     result.similarity.paragraphAnalysis.movedParagraphs.length > 0;
+    
+    if (hasMoved) {
+      const movedCount = result.similarity.paragraphAnalysis.movedParagraphs.length;
+      issues.push({
+        type: 'false_positive_moved',
+        expected: 0,
+        actual: movedCount,
+        message: `误报：检测到 ${movedCount} 个移动的段落，但不应检测到任何移动段落`
+      });
+    }
+  }
+
+  if (expected.shouldHaveDeletedParagraphs !== undefined && expected.shouldHaveDeletedParagraphs && result.similarity) {
+    const hasDeleted = result.similarity.paragraphAnalysis && 
+                       result.similarity.paragraphAnalysis.deletedParagraphs && 
+                       result.similarity.paragraphAnalysis.deletedParagraphs.length > 0;
+    
+    if (!hasDeleted) {
+      issues.push({
+        type: 'missing_deleted',
+        expected: true,
+        actual: false,
+        message: '未检测到删除的段落'
+      });
+    }
+  }
+
+  if (expected.shouldHaveAddedParagraphs !== undefined && expected.shouldHaveAddedParagraphs && result.similarity) {
+    const hasAdded = result.similarity.paragraphAnalysis && 
+                     result.similarity.paragraphAnalysis.addedParagraphs && 
+                     result.similarity.paragraphAnalysis.addedParagraphs.length > 0;
+    
+    if (!hasAdded) {
+      issues.push({
+        type: 'missing_added',
+        expected: true,
+        actual: false,
+        message: '未检测到新增的段落'
+      });
+    }
+  }
+
   return {
     passed: issues.length === 0,
     issues

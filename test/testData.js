@@ -261,6 +261,148 @@ This is a test.
     expected: {
       minSimilarity: 0.5
     }
+  },
+  
+  {
+    id: 'false_positive_move_detection',
+    name: '误报测试：删除中间段落',
+    description: '删除中间段落时，其他段落位置变化不应被误判为移动',
+    oldText: `第一段：保持不变。
+这是第一段的内容。
+
+第二段：将要删除。
+这是第二段的内容。
+
+第三段：保持不变但位置前移。
+这是第三段的内容。`,
+    newText: `第一段：保持不变。
+这是第一段的内容。
+
+第三段：保持不变但位置前移。
+这是第三段的内容。`,
+    expected: {
+      minSimilarity: 0.4,
+      shouldNotHaveMovedParagraphs: true,
+      shouldHaveDeletedParagraphs: true
+    }
+  },
+  
+  {
+    id: 'false_positive_move_insert',
+    name: '误报测试：插入新段落',
+    description: '插入新段落时，原有段落位置变化不应被误判为移动',
+    oldText: `第一段：保持不变。
+这是第一段的内容。
+
+第三段：保持不变但位置后移。
+这是第三段的内容。`,
+    newText: `第一段：保持不变。
+这是第一段的内容。
+
+第二段：新插入的内容。
+这是新插入的段落。
+
+第三段：保持不变但位置后移。
+这是第三段的内容。`,
+    expected: {
+      minSimilarity: 0.4,
+      shouldNotHaveMovedParagraphs: true,
+      shouldHaveAddedParagraphs: true
+    }
+  },
+  
+  {
+    id: 'case_change_should_be_similar',
+    name: '大小写变化应视为相似',
+    description: '仅大小写不同的文本应有高相似度（ignoreCase默认开启）',
+    oldText: 'HELLO WORLD THIS IS A TEST',
+    newText: 'hello world this is a test',
+    expected: {
+      minSimilarity: 0.95,
+      similarity: 1.0
+    }
+  },
+  
+  {
+    id: 'paragraph_reorder_high_similarity',
+    name: '段落调换应有高相似度',
+    description: '内容完全相同仅顺序调换，相似度应该很高',
+    oldText: `第一部分：介绍
+这是介绍内容。
+
+第二部分：主体
+这是主体内容。
+
+第三部分：总结
+这是总结内容。`,
+    newText: `第三部分：总结
+这是总结内容。
+
+第一部分：介绍
+这是介绍内容。
+
+第二部分：主体
+这是主体内容。`,
+    expected: {
+      minSimilarity: 0.85,
+      hasMovedParagraphs: true
+    }
+  },
+  
+  {
+    id: 'markdown_blocks_same_structure',
+    name: 'Markdown 块级结构相同',
+    description: '相同的 Markdown 块结构，只有内容变化',
+    oldText: `# 标题
+
+## 小节一
+
+- 列表项 1
+- 列表项 2
+- 列表项 3
+
+\`\`\`python
+print("hello")
+\`\`\`
+
+> 引用内容`,
+    newText: `# 新标题
+
+## 小节一
+
+- 列表项 1 修改
+- 新列表项
+- 列表项 3
+
+\`\`\`python
+print("world")
+\`\`\`
+
+> 新引用内容`,
+    expected: {
+      minSimilarity: 0.5
+    }
+  },
+  
+  {
+    id: 'partial_content_match',
+    name: '部分内容匹配',
+    description: '大部分内容相同，小部分修改',
+    oldText: `这是一段很长的文本。
+包含很多行。
+大部分内容保持不变。
+只有这行被修改。
+其他内容都一样。
+继续保持不变。`,
+    newText: `这是一段很长的文本。
+包含很多行。
+大部分内容保持不变。
+只有这行被修改成新内容。
+其他内容都一样。
+继续保持不变。`,
+    expected: {
+      minSimilarity: 0.7
+    }
   }
 ];
 
