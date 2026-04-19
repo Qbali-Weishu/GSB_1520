@@ -100,16 +100,35 @@ app.post('/api/diff', async (req, res) => {
     }
 
     const stats = calculateStats(result.diff, level);
+    let effectiveChangeRatio = stats.total > 0 ? (stats.added + stats.removed) / stats.total : 0;
+    
+    if (result.similarity) {
+      if (result.similarity.paragraphAnalysis && result.similarity.paragraphAnalysis.effectiveChangeRatio !== undefined) {
+        effectiveChangeRatio = result.similarity.paragraphAnalysis.effectiveChangeRatio;
+      } else if (result.similarity.markdownAnalysis && result.similarity.markdownAnalysis.effectiveChangeRatio !== undefined) {
+        effectiveChangeRatio = result.similarity.markdownAnalysis.effectiveChangeRatio;
+      }
+    }
+    
     result.statistics = {
       added: stats.added,
       removed: stats.removed,
       unchanged: stats.unchanged,
-      changeRatio: stats.total > 0 ? (stats.added + stats.removed) / stats.total : 0
+      changeRatio: stats.total > 0 ? (stats.added + stats.removed) / stats.total : 0,
+      effectiveChangeRatio
     };
 
     res.json(result);
   } catch (error) {
     console.error('Error processing diff request:', error);
+    
+    if (error.message && error.message.includes('timeout')) {
+      return res.status(408).json({
+        error: 'Request Timeout',
+        message: error.message
+      });
+    }
+    
     res.status(500).json({ 
       error: 'Internal server error',
       message: error.message
@@ -137,7 +156,12 @@ app.post('/api/similarity', async (req, res) => {
       });
     }
 
-    const result = similarityScorer.scoreWithMovement(oldText, newText, options);
+    let result;
+    if (options.markdownBlockMode) {
+      result = similarityScorer.scoreWithMarkdownBlocks(oldText, newText, options);
+    } else {
+      result = similarityScorer.scoreWithMovement(oldText, newText, options);
+    }
     
     res.json({
       metadata: {
@@ -149,6 +173,14 @@ app.post('/api/similarity', async (req, res) => {
     });
   } catch (error) {
     console.error('Error processing similarity request:', error);
+    
+    if (error.message && error.message.includes('timeout')) {
+      return res.status(408).json({
+        error: 'Request Timeout',
+        message: error.message
+      });
+    }
+    
     res.status(500).json({ 
       error: 'Internal server error',
       message: error.message
@@ -158,7 +190,13 @@ app.post('/api/similarity', async (req, res) => {
 
 app.post('/api/batch', async (req, res) => {
   try {
-    const { pairs, level = 'word', format = 'json', includeSimilarity = true } = req.body;
+    const { 
+      pairs, 
+      level = 'word', 
+      format = 'json', 
+      includeSimilarity = true,
+      similarityOptions = {}
+    } = req.body;
 
     if (!pairs || !Array.isArray(pairs)) {
       return res.status(400).json({ 
@@ -169,7 +207,7 @@ app.post('/api/batch', async (req, res) => {
     const results = [];
     
     for (const [index, pair] of pairs.entries()) {
-      const { oldText, newText } = pair;
+      const { oldText, newText, pairSimilarityOptions } = pair;
       
       if (!oldText || !newText) {
         results.push({
@@ -179,17 +217,36 @@ app.post('/api/batch', async (req, res) => {
         continue;
       }
 
+      const effectiveOptions = pairSimilarityOptions 
+        ? { ...similarityOptions, ...pairSimilarityOptions }
+        : similarityOptions;
+
       try {
-        const diffResult = await processSingleDiff(oldText, newText, level, format, includeSimilarity);
+        const diffResult = await processSingleDiff(
+          oldText, 
+          newText, 
+          level, 
+          format, 
+          includeSimilarity,
+          effectiveOptions
+        );
         results.push({
           index,
           ...diffResult
         });
       } catch (error) {
-        results.push({
-          index,
-          error: error.message
-        });
+        if (error.message && error.message.includes('timeout')) {
+          results.push({
+            index,
+            error: 'Request Timeout',
+            message: error.message
+          });
+        } else {
+          results.push({
+            index,
+            error: error.message
+          });
+        }
       }
     }
 
@@ -211,7 +268,7 @@ app.post('/api/batch', async (req, res) => {
   }
 });
 
-async function processSingleDiff(oldText, newText, level, format, includeSimilarity) {
+async function processSingleDiff(oldText, newText, level, format, includeSimilarity, similarityOptions = {}) {
   const result = {
     metadata: {
       oldLength: oldText.length,
@@ -243,15 +300,30 @@ async function processSingleDiff(oldText, newText, level, format, includeSimilar
   }
 
   if (includeSimilarity) {
-    result.similarity = similarityScorer.scoreWithMovement(oldText, newText);
+    if (similarityOptions.markdownBlockMode) {
+      result.similarity = similarityScorer.scoreWithMarkdownBlocks(oldText, newText, similarityOptions);
+    } else {
+      result.similarity = similarityScorer.scoreWithMovement(oldText, newText, similarityOptions);
+    }
   }
 
   const stats = calculateStats(result.diff, level);
+  let effectiveChangeRatio = stats.total > 0 ? (stats.added + stats.removed) / stats.total : 0;
+  
+  if (result.similarity) {
+    if (result.similarity.paragraphAnalysis && result.similarity.paragraphAnalysis.effectiveChangeRatio !== undefined) {
+      effectiveChangeRatio = result.similarity.paragraphAnalysis.effectiveChangeRatio;
+    } else if (result.similarity.markdownAnalysis && result.similarity.markdownAnalysis.effectiveChangeRatio !== undefined) {
+      effectiveChangeRatio = result.similarity.markdownAnalysis.effectiveChangeRatio;
+    }
+  }
+  
   result.statistics = {
     added: stats.added,
     removed: stats.removed,
     unchanged: stats.unchanged,
-    changeRatio: stats.total > 0 ? (stats.added + stats.removed) / stats.total : 0
+    changeRatio: stats.total > 0 ? (stats.added + stats.removed) / stats.total : 0,
+    effectiveChangeRatio
   };
 
   return result;
@@ -288,6 +360,21 @@ app.listen(PORT, () => {
   console.log('  - level: string (optional)   - Comparison level: "line", "word", "char" (default: "word")');
   console.log('  - format: string (optional)  - Output format: "json", "unified", "html" (default: "json")');
   console.log('  - includeSimilarity: boolean (optional) - Include similarity score (default: true)');
+  console.log('  - similarityOptions: object (optional) - Similarity calculation options:');
+  console.log('      - markdownBlockMode: boolean - Use Markdown block-level comparison');
+  console.log('      - movementThreshold: number - Movement detection threshold (default: 0.9)');
+  console.log('      - timeout: number - Timeout in milliseconds (default: 5000)');
+  console.log('      - maxLevenshteinLength: number - Max length for full Levenshtein (default: 5000)');
+  console.log('      - chunkSize: number - Chunk size for large text (default: 2000)');
+  console.log('      - codeLanguagePenalty: number - Code language mismatch penalty (default: 0.85)');
+  console.log('      - headingLevelPenalty: number - Heading level mismatch penalty (default: 0.7)');
+  console.log('      - listTypePenalty: number - List type mismatch penalty (default: 0.7)');
+  console.log('      - markdownBlockWeight: number - Block comparison weight (default: 0.6)');
+  console.log('      - textBaseWeight: number - Text base comparison weight (default: 0.4)');
+  console.log('      - weightEdit: number - Edit distance weight (default: 0.2)');
+  console.log('      - weightJaccard: number - Jaccard similarity weight (default: 0.3)');
+  console.log('      - weightCosine: number - Cosine similarity weight (default: 0.3)');
+  console.log('      - weightLength: number - Length stability weight (default: 0.2)');
 });
 
 export default app;

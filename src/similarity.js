@@ -5,16 +5,20 @@ export class SimilarityScorer {
     this.options = {
       ignoreWhitespace: true,
       ignoreCase: true,
-      weightEdit: 0.15,
-      weightJaccard: 0.25,
-      weightCosine: 0.25,
-      weightLength: 0.10,
-      weightContentMatch: 0.25,
       timeout: 5000,
       maxTextLength: 100000,
-      chunkSize: 5000,
+      chunkSize: 2000,
+      maxLevenshteinLength: 5000,
       movementThreshold: 0.9,
-      markdownBlockMode: false,
+      weightEdit: 0.2,
+      weightJaccard: 0.3,
+      weightCosine: 0.3,
+      weightLength: 0.2,
+      headingLevelPenalty: 0.7,
+      listTypePenalty: 0.7,
+      codeLanguagePenalty: 0.85,
+      markdownBlockWeight: 0.6,
+      textBaseWeight: 0.4,
       ...options
     };
   }
@@ -35,11 +39,6 @@ export class SimilarityScorer {
         newText ? newText.length : 0, 0, 0);
     }
     
-    if (this._checkTimeout(startTime, opts.timeout)) {
-      return this._buildScoreResult(0.5, 0.5, 0.5, 0.5, 0.5, 
-        oldText.length, newText.length, 0, 0);
-    }
-    
     let processedOld = oldText;
     let processedNew = newText;
     
@@ -53,23 +52,25 @@ export class SimilarityScorer {
       processedNew = processedNew.toLowerCase();
     }
     
-    if (this._checkTimeout(startTime, opts.timeout)) {
-      return this._buildScoreResult(0.5, 0.5, 0.5, 0.5, 0.5, 
-        oldText.length, newText.length, 0, 0);
+    let editScore, jaccardScore, cosineScore, lengthScore;
+    
+    const textLength = Math.max(processedOld.length, processedNew.length);
+    
+    if (textLength <= opts.maxLevenshteinLength) {
+      editScore = this._levenshteinScore(processedOld, processedNew);
+    } else {
+      editScore = this._chunkedEditScore(processedOld, processedNew, opts);
     }
     
-    const editScore = this._levenshteinScore(processedOld, processedNew);
-    const jaccardScore = this._jaccardScore(processedOld, processedNew);
-    const cosineScore = this._cosineSimilarity(processedOld, processedNew);
-    const lengthScore = this._lengthStabilityScore(processedOld, processedNew);
-    const contentMatchScore = this._contentMatchScore(processedOld, processedNew);
+    jaccardScore = this._jaccardScore(processedOld, processedNew);
+    cosineScore = this._cosineSimilarity(processedOld, processedNew);
+    lengthScore = this._lengthStabilityScore(processedOld, processedNew);
     
     const finalScore = 
       editScore * opts.weightEdit +
       jaccardScore * opts.weightJaccard +
       cosineScore * opts.weightCosine +
-      lengthScore * opts.weightLength +
-      contentMatchScore * opts.weightContentMatch;
+      lengthScore * opts.weightLength;
     
     const oldTokens = this._tokenize(processedOld);
     const newTokens = this._tokenize(processedNew);
@@ -83,15 +84,51 @@ export class SimilarityScorer {
       oldText.length,
       newText.length,
       oldTokens.length,
-      newTokens.length,
-      contentMatchScore
+      newTokens.length
     );
   }
 
+  _chunkedEditScore(oldText, newText, opts) {
+    const chunkSize = opts.chunkSize;
+    
+    if (oldText.length <= chunkSize && newText.length <= chunkSize) {
+      return this._levenshteinScore(oldText, newText);
+    }
+    
+    const oldChunks = this._chunkText(oldText, chunkSize);
+    const newChunks = this._chunkText(newText, chunkSize);
+    
+    let totalSimilarity = 0;
+    let totalWeight = 0;
+    
+    const maxChunks = Math.max(oldChunks.length, newChunks.length);
+    
+    for (let i = 0; i < maxChunks; i++) {
+      const oldChunk = oldChunks[i] || '';
+      const newChunk = newChunks[i] || '';
+      
+      const weight = Math.max(oldChunk.length, newChunk.length);
+      if (weight > 0) {
+        const similarity = this._levenshteinScore(oldChunk, newChunk);
+        totalSimilarity += similarity * weight;
+        totalWeight += weight;
+      }
+    }
+    
+    return totalWeight > 0 ? totalSimilarity / totalWeight : 0;
+  }
+
+  _chunkText(text, chunkSize) {
+    const chunks = [];
+    for (let i = 0; i < text.length; i += chunkSize) {
+      chunks.push(text.substring(i, i + chunkSize));
+    }
+    return chunks;
+  }
+
   _buildScoreResult(score, editSimilarity, jaccardSimilarity, cosineSimilarity, 
-                    lengthStability, oldLength, newLength, oldWords, newWords, 
-                    contentMatchScore = null) {
-    const result = {
+                    lengthStability, oldLength, newLength, oldWords, newWords) {
+    return {
       score: Math.min(1.0, Math.max(0.0, score)),
       components: {
         editSimilarity,
@@ -106,12 +143,6 @@ export class SimilarityScorer {
         newWords
       }
     };
-    
-    if (contentMatchScore !== null) {
-      result.components.contentMatchSimilarity = contentMatchScore;
-    }
-    
-    return result;
   }
 
   _levenshteinScore(oldText, newText) {
@@ -141,10 +172,15 @@ export class SimilarityScorer {
     if (oldTokens.size === 0 && newTokens.size === 0) return 1.0;
     if (oldTokens.size === 0 || newTokens.size === 0) return 0.0;
     
-    const intersection = new Set([...oldTokens].filter(x => newTokens.has(x)));
-    const union = new Set([...oldTokens, ...newTokens]);
+    let intersection = 0;
+    for (const token of oldTokens) {
+      if (newTokens.has(token)) {
+        intersection++;
+      }
+    }
     
-    return intersection.size / union.size;
+    const union = oldTokens.size + newTokens.size - intersection;
+    return intersection / union;
   }
 
   _cosineSimilarity(oldText, newText) {
@@ -157,11 +193,11 @@ export class SimilarityScorer {
     const oldFreq = this._getTermFrequency(oldTokens);
     const newFreq = this._getTermFrequency(newTokens);
     
-    const allTerms = new Set([...Object.keys(oldFreq), ...Object.keys(newFreq)]);
-    
     let dotProduct = 0;
     let oldMagnitude = 0;
     let newMagnitude = 0;
+    
+    const allTerms = new Set([...Object.keys(oldFreq), ...Object.keys(newFreq)]);
     
     for (const term of allTerms) {
       const oldVal = oldFreq[term] || 0;
@@ -189,32 +225,6 @@ export class SimilarityScorer {
     return minLength / maxLength;
   }
 
-  _contentMatchScore(oldText, newText) {
-    const oldTokens = this._tokenize(oldText);
-    const newTokens = this._tokenize(newText);
-    
-    if (oldTokens.length === 0 && newTokens.length === 0) return 1.0;
-    if (oldTokens.length === 0 || newTokens.length === 0) return 0.0;
-    
-    const oldFreq = this._getTermFrequency(oldTokens);
-    const newFreq = this._getTermFrequency(newTokens);
-    
-    const allTerms = new Set([...Object.keys(oldFreq), ...Object.keys(newFreq)]);
-    
-    let matchedCount = 0;
-    let totalCount = 0;
-    
-    for (const term of allTerms) {
-      const oldVal = oldFreq[term] || 0;
-      const newVal = newFreq[term] || 0;
-      
-      matchedCount += Math.min(oldVal, newVal);
-      totalCount += Math.max(oldVal, newVal);
-    }
-    
-    return totalCount > 0 ? matchedCount / totalCount : 1.0;
-  }
-
   _getTermFrequency(tokens) {
     const freq = {};
     for (const token of tokens) {
@@ -223,8 +233,10 @@ export class SimilarityScorer {
     return freq;
   }
 
-  _checkTimeout(startTime, timeout) {
-    return Date.now() - startTime > timeout;
+  _checkTimeout(startTime, opts) {
+    if (Date.now() - startTime > opts.timeout) {
+      throw new Error(`Operation timeout (${opts.timeout}ms)`);
+    }
   }
 
   scoreWithMovement(oldText, newText, options = {}) {
@@ -234,48 +246,13 @@ export class SimilarityScorer {
     const oldParagraphs = this._splitParagraphs(oldText);
     const newParagraphs = this._splitParagraphs(newText);
     
-    if (this._checkTimeout(startTime, opts.timeout)) {
-      const baseScore = this.score(oldText, newText, opts);
-      return {
-        ...baseScore,
-        components: {
-          ...baseScore.components,
-          movementSimilarity: 0.5
-        },
-        paragraphAnalysis: {
-          oldParagraphs: oldParagraphs.length,
-          newParagraphs: newParagraphs.length,
-          movedParagraphs: [],
-          deletedParagraphs: [],
-          addedParagraphs: [],
-          unchangedParagraphs: [],
-          timeout: true
-        }
-      };
-    }
+    this._checkTimeout(startTime, opts);
     
     const baseScore = this.score(oldText, newText, opts);
     
-    if (this._checkTimeout(startTime, opts.timeout)) {
-      return {
-        ...baseScore,
-        components: {
-          ...baseScore.components,
-          movementSimilarity: 0.5
-        },
-        paragraphAnalysis: {
-          oldParagraphs: oldParagraphs.length,
-          newParagraphs: newParagraphs.length,
-          movedParagraphs: [],
-          deletedParagraphs: [],
-          addedParagraphs: [],
-          unchangedParagraphs: [],
-          timeout: true
-        }
-      };
-    }
+    this._checkTimeout(startTime, opts);
     
-    const movementAnalysis = this._analyzeParagraphMovement(oldParagraphs, newParagraphs, opts);
+    const movementAnalysis = this._analyzeParagraphMovement(oldParagraphs, newParagraphs, opts, startTime);
     
     return {
       ...baseScore,
@@ -289,7 +266,8 @@ export class SimilarityScorer {
         movedParagraphs: movementAnalysis.movedParagraphs,
         deletedParagraphs: movementAnalysis.deletedParagraphs,
         addedParagraphs: movementAnalysis.addedParagraphs,
-        unchangedParagraphs: movementAnalysis.unchangedParagraphs
+        unchangedParagraphs: movementAnalysis.unchangedParagraphs,
+        effectiveChangeRatio: movementAnalysis.effectiveChangeRatio
       }
     };
   }
@@ -298,7 +276,7 @@ export class SimilarityScorer {
     return text.split(/\n\s*\n/).filter(p => p.trim().length > 0);
   }
 
-  _analyzeParagraphMovement(oldParagraphs, newParagraphs, opts) {
+  _analyzeParagraphMovement(oldParagraphs, newParagraphs, opts, startTime) {
     const oldCount = oldParagraphs.length;
     const newCount = newParagraphs.length;
     
@@ -312,7 +290,11 @@ export class SimilarityScorer {
     const threshold = opts.movementThreshold || 0.9;
     
     for (let i = 0; i < oldCount; i++) {
+      this._checkTimeout(startTime, opts);
+      
       for (let j = 0; j < newCount; j++) {
+        this._checkTimeout(startTime, opts);
+        
         if (oldUsed.has(i) || newUsed.has(j)) continue;
         
         const similarity = this._paragraphSimilarity(oldNormalized[i], newNormalized[j]);
@@ -378,28 +360,34 @@ export class SimilarityScorer {
       
       let positionPenalty = 0;
       if (movedParagraphs.length > 0) {
-        const totalPossibleMovement = matchedCount * maxCount;
+        let maxPossibleMovement = 0;
         let actualMovement = 0;
+        
         for (const moved of movedParagraphs) {
-          actualMovement += Math.abs(moved.originalIndex - moved.newIndex);
+          const dist = Math.abs(moved.originalIndex - moved.newIndex);
+          actualMovement += dist;
+          
+          const maxDist = Math.max(moved.originalIndex, maxCount - moved.originalIndex);
+          maxPossibleMovement += Math.max(maxDist, 1);
         }
-        positionPenalty = totalPossibleMovement > 0 ? actualMovement / totalPossibleMovement : 0;
+        
+        if (maxPossibleMovement > 0) {
+          positionPenalty = actualMovement / maxPossibleMovement;
+        }
       }
       
-      movementScore = coverageRatio * (1.0 - positionPenalty * 0.3);
+      movementScore = coverageRatio * (1.0 - positionPenalty * 0.5);
     }
     
-    if (deletedParagraphs.length > 0 || addedParagraphs.length > 0) {
-      const changeRatio = (deletedParagraphs.length + addedParagraphs.length) / maxCount;
-      movementScore *= (1.0 - changeRatio * 0.2);
-    }
+    const effectiveChangeRatio = (deletedParagraphs.length + addedParagraphs.length + movedParagraphs.length * 0.3) / Math.max(oldCount, newCount, 1);
     
     return {
       movementScore: Math.max(0.0, Math.min(1.0, movementScore)),
       movedParagraphs,
       unchangedParagraphs,
       deletedParagraphs,
-      addedParagraphs
+      addedParagraphs,
+      effectiveChangeRatio
     };
   }
 
@@ -511,45 +499,17 @@ export class SimilarityScorer {
     const oldBlocks = this._parseMarkdownBlocks(oldText);
     const newBlocks = this._parseMarkdownBlocks(newText);
     
-    if (this._checkTimeout(startTime, opts.timeout)) {
-      const baseScore = this.score(oldText, newText, opts);
-      return {
-        ...baseScore,
-        components: {
-          ...baseScore.components,
-          blockSimilarity: 0.5
-        },
-        markdownAnalysis: {
-          oldBlocks: oldBlocks.length,
-          newBlocks: newBlocks.length,
-          timeout: true
-        }
-      };
-    }
+    this._checkTimeout(startTime, opts);
     
-    const blockAnalysis = this._compareMarkdownBlocks(oldBlocks, newBlocks, opts);
+    const blockAnalysis = this._compareMarkdownBlocks(oldBlocks, newBlocks, opts, startTime);
     
-    if (this._checkTimeout(startTime, opts.timeout)) {
-      const baseScore = this.score(oldText, newText, opts);
-      return {
-        ...baseScore,
-        components: {
-          ...baseScore.components,
-          blockSimilarity: 0.5
-        },
-        markdownAnalysis: {
-          oldBlocks: oldBlocks.length,
-          newBlocks: newBlocks.length,
-          timeout: true
-        }
-      };
-    }
+    this._checkTimeout(startTime, opts);
     
     const baseScore = this.score(oldText, newText, opts);
     
     const blockScore = blockAnalysis.overallSimilarity;
     
-    const finalScore = baseScore.score * 0.4 + blockScore * 0.6;
+    const finalScore = baseScore.score * opts.textBaseWeight + blockScore * opts.markdownBlockWeight;
     
     return {
       ...baseScore,
@@ -562,7 +522,8 @@ export class SimilarityScorer {
         oldBlocks: oldBlocks.length,
         newBlocks: newBlocks.length,
         blockDetails: blockAnalysis.details,
-        overallBlockSimilarity: blockScore
+        overallBlockSimilarity: blockScore,
+        effectiveChangeRatio: blockAnalysis.effectiveChangeRatio
       }
     };
   }
@@ -667,29 +628,42 @@ export class SimilarityScorer {
         continue;
       }
       
-      if (trimmed.includes('|') && trimmed.startsWith('|') && lines[i + 1]) {
-        const nextLine = lines[i + 1].trim();
-        if (nextLine.match(/^[\|:-][\s\|: -]*$/)) {
-          if (currentBlock) {
-            currentBlock.endLine = i - 1;
-            blocks.push(currentBlock);
+      if (trimmed.includes('|')) {
+        const isTableRow = this._isTableRow(trimmed);
+        const isSeparator = this._isTableSeparator(trimmed);
+        
+        if (isTableRow && !isSeparator) {
+          if (lines[i + 1]) {
+            const nextLine = lines[i + 1].trim();
+            if (this._isTableSeparator(nextLine)) {
+              if (currentBlock) {
+                currentBlock.endLine = i - 1;
+                blocks.push(currentBlock);
+              }
+              tableStartLine = i;
+              currentBlock = {
+                type: 'table',
+                content: line,
+                rows: [],
+                headerRow: null,
+                startLine: i
+              };
+              inList = false;
+              inBlockquote = false;
+              continue;
+            }
           }
-          tableStartLine = i;
-          currentBlock = {
-            type: 'table',
-            content: line,
-            rows: [],
-            startLine: i
-          };
-          inList = false;
-          inBlockquote = false;
-          continue;
         }
       }
       
       if (tableStartLine >= 0 && currentBlock && currentBlock.type === 'table') {
         currentBlock.content += '\n' + line;
-        if (!trimmed.match(/^[\|:-][\s\|:-]*$/)) {
+        
+        if (this._isTableSeparator(trimmed)) {
+          if (currentBlock.rows.length > 0) {
+            currentBlock.headerRow = currentBlock.rows[currentBlock.rows.length - 1];
+          }
+        } else if (this._isTableRow(trimmed)) {
           const row = this._parseTableRow(trimmed);
           if (row) {
             currentBlock.rows.push(row);
@@ -770,6 +744,33 @@ export class SimilarityScorer {
     return blocks;
   }
 
+  _isTableRow(line) {
+    if (!line || !line.includes('|')) return false;
+    
+    const trimmed = line.trim();
+    if (!trimmed.startsWith('|') && !trimmed.endsWith('|')) {
+      if ((trimmed.match(/\|/g) || []).length < 2) {
+        return false;
+      }
+    }
+    
+    return true;
+  }
+
+  _isTableSeparator(line) {
+    if (!line) return false;
+    
+    const trimmed = line.trim();
+    
+    if (trimmed.match(/^[\|:\-][\s\|:\+\-]*$/)) {
+      if (trimmed.match(/[\-=]/)) {
+        return true;
+      }
+    }
+    
+    return false;
+  }
+
   _parseTableRow(line) {
     if (!line) return null;
     
@@ -786,7 +787,7 @@ export class SimilarityScorer {
     return cells.length > 0 ? cells : null;
   }
 
-  _compareMarkdownBlocks(oldBlocks, newBlocks, opts) {
+  _compareMarkdownBlocks(oldBlocks, newBlocks, opts, startTime) {
     const details = [];
     let matchedPairs = [];
     let totalSimilarity = 0;
@@ -795,7 +796,11 @@ export class SimilarityScorer {
     const newUsed = new Set();
     
     for (let i = 0; i < oldBlocks.length; i++) {
+      this._checkTimeout(startTime, opts);
+      
       for (let j = 0; j < newBlocks.length; j++) {
+        this._checkTimeout(startTime, opts);
+        
         if (oldUsed.has(i) || newUsed.has(j)) continue;
         
         const oldBlock = oldBlocks[i];
@@ -821,6 +826,7 @@ export class SimilarityScorer {
       }
     }
     
+    const deletedParagraphs = [];
     for (let i = 0; i < oldBlocks.length; i++) {
       if (!oldUsed.has(i)) {
         details.push({
@@ -829,9 +835,11 @@ export class SimilarityScorer {
           oldBlock: oldBlocks[i],
           similarity: 0
         });
+        deletedParagraphs.push(oldBlocks[i]);
       }
     }
     
+    const addedParagraphs = [];
     for (let j = 0; j < newBlocks.length; j++) {
       if (!newUsed.has(j)) {
         details.push({
@@ -840,6 +848,7 @@ export class SimilarityScorer {
           newBlock: newBlocks[j],
           similarity: 0
         });
+        addedParagraphs.push(newBlocks[j]);
       }
     }
     
@@ -868,9 +877,13 @@ export class SimilarityScorer {
       overallSimilarity = coverageRatio * 0.5 + avgSimilarity * 0.5;
     }
     
+    const modifiedCount = matchedCount - unchangedCount;
+    const effectiveChangeRatio = (deletedParagraphs.length + addedParagraphs.length + modifiedCount * 0.5) / Math.max(oldBlocks.length, newBlocks.length, 1);
+    
     return {
       overallSimilarity,
-      details
+      details,
+      effectiveChangeRatio
     };
   }
 
@@ -913,7 +926,7 @@ export class SimilarityScorer {
     if (levelSame) {
       return contentSimilarity;
     } else {
-      return contentSimilarity * 0.7;
+      return contentSimilarity * opts.headingLevelPenalty;
     }
   }
 
@@ -924,7 +937,7 @@ export class SimilarityScorer {
     if (languageSame) {
       return contentSimilarity;
     } else {
-      return contentSimilarity * 0.85;
+      return contentSimilarity * opts.codeLanguagePenalty;
     }
   }
 
@@ -935,12 +948,11 @@ export class SimilarityScorer {
     const newItems = newBlock.items || [];
     
     if (oldItems.length === 0 && newItems.length === 0) {
-      return listTypeSame ? 1.0 : 0.7;
+      return listTypeSame ? 1.0 : opts.listTypePenalty;
     }
     
     let itemSimilarity = 0;
     const maxItems = Math.max(oldItems.length, newItems.length);
-    const minItems = Math.min(oldItems.length, newItems.length);
     
     let matchedItemScore = 0;
     const usedNew = new Set();
@@ -972,7 +984,7 @@ export class SimilarityScorer {
     if (listTypeSame) {
       return itemSimilarity;
     } else {
-      return itemSimilarity * 0.7;
+      return itemSimilarity * opts.listTypePenalty;
     }
   }
 
@@ -988,39 +1000,34 @@ export class SimilarityScorer {
     if (maxRows === 0) return 1.0;
     
     let totalCellSimilarity = 0;
-    let totalCells = 0;
-    
     const usedNewRows = new Set();
     
     for (let i = 0; i < oldRows.length; i++) {
       let bestRowSimilarity = -1;
       let bestJ = -1;
-      let bestRowCells = 0;
       
       for (let j = 0; j < newRows.length; j++) {
         if (usedNewRows.has(j)) continue;
         
-        const { similarity, cellCount } = this._compareTableRow(oldRows[i], newRows[j], opts);
+        const { similarity } = this._compareTableRow(oldRows[i], newRows[j], opts);
         if (similarity > bestRowSimilarity) {
           bestRowSimilarity = similarity;
           bestJ = j;
-          bestRowCells = cellCount;
         }
       }
       
       if (bestJ >= 0) {
         totalCellSimilarity += bestRowSimilarity;
-        totalCells += bestRowCells;
         usedNewRows.add(bestJ);
       }
     }
     
     const rowCountDiff = Math.abs(oldRows.length - newRows.length);
     
-    const matchedRows = Math.min(oldRows.length, newRows.length) - rowCountDiff;
     let rowSimilarity = 1.0;
     
     if (maxRows > 0) {
+      const matchedRows = oldRows.length - rowCountDiff;
       rowSimilarity = (matchedRows > 0 ? totalCellSimilarity / matchedRows : 0) * 0.8 + 
                       (1.0 - rowCountDiff / maxRows) * 0.2;
     }
@@ -1072,7 +1079,12 @@ export class SimilarityScorer {
     
     if (oldText === newText) return 1.0;
     
-    return this._levenshteinScore(oldText, newText);
+    const maxLength = Math.max(oldText.length, newText.length);
+    if (maxLength <= opts.maxLevenshteinLength) {
+      return this._levenshteinScore(oldText, newText);
+    } else {
+      return this._chunkedEditScore(oldText, newText, opts);
+    }
   }
 }
 
